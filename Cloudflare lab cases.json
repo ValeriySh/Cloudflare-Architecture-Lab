@@ -1,0 +1,1125 @@
+{
+ "format": "cf-lab/library-1",
+ "title": "Cloudflare Customer Engineer cases",
+ "version": "2026-12-06",
+ "cases": [
+  {
+   "id": "easy-01",
+   "title": "Olga's bakery website",
+   "level": "Easy",
+   "areas": [
+    "Application services"
+   ],
+   "brief": "Olga runs a small bakery in Rotterdam. Her WordPress website runs on one cheap VPS.\n\nToday\n- The site is slow for visitors, and images load slowly on phones.\n- Bots try to log in to the WordPress admin page every night.\n- The site uses a free certificate on the server.\n\nYour task\nPut the site behind Cloudflare. Add the products that solve these 3 problems and connect them. Choose the SSL mode in the SSL/TLS block's settings.",
+   "assets": [
+    {
+     "id": "a-visitors",
+     "type": "visitors",
+     "label": "Website visitors",
+     "x": 40,
+     "y": 60
+    },
+    {
+     "id": "a-bots",
+     "type": "attacker",
+     "label": "Login bots",
+     "x": 40,
+     "y": 220
+    },
+    {
+     "id": "a-vps",
+     "type": "origin",
+     "label": "WordPress VPS",
+     "x": 1140,
+     "y": 140
+    }
+   ],
+   "solution": {
+    "notes": "Change the nameservers to Cloudflare and proxy the www and root records. Traffic path: DNS → SSL/TLS termination at the edge → WAF → Cache → VPS. Set SSL to Full (strict), because the server already has a valid certificate. Protect /wp-login.php with a WAF custom rule (and a rate limit), then cache static files.\nClose the back door: attackers who know the VPS's real IP can skip DNS and Cloudflare completely. Allow ports 80 and 443 only from Cloudflare IP ranges, or connect the VPS with Cloudflare Tunnel so it has no open inbound ports.",
+    "nodes": [
+     {
+      "id": "r-dns",
+      "type": "dns",
+      "x": 260,
+      "y": 140,
+      "why": "Proxied DNS records are the on-ramp: they make the hostname resolve to Cloudflare, so all web traffic, including bots, passes through the proxy. DNS itself does not filter the requests.",
+      "settings": "Full setup (nameserver change); www and root records proxied.",
+      "expect": {
+       "feat": [
+        "Proxied records"
+       ]
+      },
+      "expectWhy": {
+       "Proxied records": "Only proxied (orange-cloud) records send traffic through Cloudflare; DNS-only records just answer lookups."
+      }
+     },
+     {
+      "id": "r-ssl",
+      "type": "ssl",
+      "x": 480,
+      "y": 60,
+      "why": "The edge terminates the visitor's TLS connection here, which is what lets the WAF and cache see inside each request. The SSL mode then decides how Cloudflare connects to the VPS: the second TLS hop.",
+      "settings": "Universal edge certificate; SSL mode Full (strict); Always Use HTTPS on.",
+      "expect": {
+       "mode": "Full (strict)"
+      },
+      "expectWhy": {
+       "mode": "The VPS already has a valid certificate, so Cloudflare can encrypt the second hop and verify the certificate. Flexible would send traffic to the origin unencrypted; Full would encrypt it but accept any certificate, even a forged one."
+      }
+     },
+     {
+      "id": "r-cache",
+      "type": "cache",
+      "x": 920,
+      "y": 140,
+      "why": "Caching images, CSS and JS at the edge makes the site fast and takes load off the small VPS.",
+      "settings": "Default caching for static files; cache rule for /wp-content/uploads/*; bypass for /wp-admin.",
+      "expect": {
+       "feat": [
+        "Cache rules"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Tiered Cache"
+       ]
+      },
+      "expectWhy": {
+       "Cache rules": "Cache images, CSS and JS for long, and bypass /wp-admin and logged-in sessions.",
+       "Tiered Cache": "Fewer requests reach the small VPS."
+      }
+     },
+     {
+      "id": "r-waf",
+      "type": "waf",
+      "x": 700,
+      "y": 140,
+      "why": "A WAF custom rule can challenge or block access to the login page, which stops the nightly login bots.",
+      "settings": "Custom rule: path /wp-login.php and country not NL -> Managed Challenge.",
+      "expect": {
+       "feat": [
+        "Custom rules"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Rate limiting rules",
+        "Cloudflare Managed Ruleset"
+       ]
+      },
+      "expectWhy": {
+       "Custom rules": "A custom rule on /wp-login.php (challenge, or allow only expected countries) stops the nightly login bots.",
+       "Rate limiting rules": "Caps login attempts per IP as an extra layer.",
+       "Cloudflare Managed Ruleset": "On paid plans, blocks common WordPress exploits."
+      }
+     }
+    ],
+    "edges": [
+     {
+      "from": "a-visitors",
+      "to": "r-dns",
+      "label": "HTTPS",
+      "why": "Visitors resolve the proxied hostname to a Cloudflare IP, so their requests reach Cloudflare first."
+     },
+     {
+      "from": "a-bots",
+      "to": "r-dns",
+      "label": "HTTPS",
+      "why": "Bots resolve the same hostname and land on Cloudflare too. DNS filters nothing itself; it routes all web traffic, good or bad, into the proxy where the checks run."
+     },
+     {
+      "from": "r-dns",
+      "to": "r-ssl",
+      "label": "HTTPS",
+      "why": "Visitors connect to Cloudflare's edge, which presents the edge certificate and terminates their TLS."
+     },
+     {
+      "from": "r-ssl",
+      "to": "r-waf",
+      "why": "After decryption, the WAF can inspect the request: path, headers, body."
+     },
+     {
+      "from": "r-waf",
+      "to": "r-cache",
+      "why": "Allowed requests are answered from cache where possible."
+     },
+     {
+      "from": "r-cache",
+      "to": "a-vps",
+      "label": "HTTPS, Full (strict)",
+      "why": "Cache misses go to the VPS over a new TLS connection. Full (strict) encrypts it and verifies the server's certificate."
+     }
+    ],
+    "avoid": [
+     {
+      "type": "magictransit",
+      "why": "Magic Transit protects whole IP networks (at least a /24). One VPS behind a proxied hostname needs only L7 products."
+     },
+     {
+      "type": "access",
+      "why": "Access is for private apps and staff. The bakery site is public."
+     }
+    ]
+   }
+  },
+  {
+   "id": "easy-02",
+   "title": "Studio Noord drops its VPN",
+   "level": "Easy",
+   "areas": [
+    "Cloudflare One"
+   ],
+   "brief": "Studio Noord is a 25-person design agency. Staff work from home most days.\n\nToday\n- Staff use a VPN to reach 2 internal apps on a server in the office: a project tracker (web app) and a file server (web interface).\n- The VPN box is old, and when it fails nobody can work.\n- Everyone signs in with Google Workspace accounts.\n\nYour task\nReplace the VPN so staff reach the 2 apps with their Google accounts, without opening any inbound ports on the office firewall.",
+   "assets": [
+    {
+     "id": "a-staff",
+     "type": "users-remote",
+     "label": "Remote staff",
+     "x": 40,
+     "y": 120
+    },
+    {
+     "id": "a-google",
+     "type": "idp",
+     "label": "Google Workspace",
+     "x": 440,
+     "y": 320
+    },
+    {
+     "id": "a-tracker",
+     "type": "origin",
+     "label": "Project tracker",
+     "x": 900,
+     "y": 60
+    },
+    {
+     "id": "a-files",
+     "type": "origin",
+     "label": "File server (web)",
+     "x": 900,
+     "y": 200
+    }
+   ],
+   "solution": {
+    "notes": "Install cloudflared on the office server, publish both apps as hostnames, and put an Access application with a Google Workspace policy on each. Staff use a browser; no client is needed for web apps. Then switch off the VPN.",
+    "nodes": [
+     {
+      "id": "r-access",
+      "type": "access",
+      "x": 260,
+      "y": 120,
+      "why": "Access checks each user's identity before every request, per app, so staff no longer need network-level VPN access.",
+      "settings": "2 self-hosted Access apps; policy: Google Workspace group studio-staff; session 24 hours.",
+      "expect": {
+       "feat": [
+        "SSO with your IdP"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Device posture checks"
+       ]
+      },
+      "expectWhy": {
+       "SSO with your IdP": "Google Workspace is the IdP, so staff sign in with their existing accounts.",
+       "Device posture checks": "Needs the One Client; useful later."
+      }
+     },
+     {
+      "id": "r-tunnel",
+      "type": "tunnel",
+      "x": 600,
+      "y": 120,
+      "why": "cloudflared makes outbound-only connections from the office, so no inbound firewall ports are needed and the VPN box can go.",
+      "settings": "cloudflared on the office server (2 replicas if possible); public hostnames tracker. and files. behind Access.",
+      "expect": {
+       "feat": [
+        "Public hostnames"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Multiple replicas"
+       ]
+      },
+      "expectWhy": {
+       "Public hostnames": "Each web app gets a hostname behind Access; no client needed.",
+       "Multiple replicas": "Removes the single point of failure the old VPN box had."
+      }
+     },
+     {
+      "id": "r-oneclient",
+      "type": "oneclient",
+      "x": 260,
+      "y": 260,
+      "level": "recommended",
+      "why": "Not needed for web apps, but useful later for device posture checks or non-web protocols.",
+      "settings": "Optional; posture check for disk encryption."
+     }
+    ],
+    "edges": [
+     {
+      "from": "a-staff",
+      "to": "r-access",
+      "label": "browser",
+      "why": "Staff open the app hostnames in a browser and sign in through Access."
+     },
+     {
+      "from": "r-access",
+      "to": "a-google",
+      "label": "OIDC",
+      "kind": "identity",
+      "why": "Access uses Google Workspace as the identity provider."
+     },
+     {
+      "from": "r-access",
+      "to": "r-tunnel",
+      "why": "Allowed requests go to the Tunnel's public hostnames."
+     },
+     {
+      "from": "r-tunnel",
+      "to": "a-tracker",
+      "kind": "tunnel",
+      "label": "cloudflared",
+      "why": "Outbound-only connector to the tracker."
+     },
+     {
+      "from": "r-tunnel",
+      "to": "a-files",
+      "kind": "tunnel",
+      "label": "cloudflared",
+      "why": "Outbound-only connector to the file server."
+     }
+    ],
+    "avoid": [
+     {
+      "type": "wan",
+      "why": "Cloudflare WAN connects whole sites and networks. 2 web apps for 25 people need only Access and Tunnel."
+     },
+     {
+      "type": "magictransit",
+      "why": "Magic Transit protects public IP ranges from DDoS; there is nothing public to protect here."
+     }
+    ]
+   }
+  },
+  {
+   "id": "case-02",
+   "title": "Kwiat Home",
+   "level": "Medium",
+   "areas": [
+    "Application services",
+    "Developer platform and AI"
+   ],
+   "brief": "Kwiat Home is an online home goods retailer in Krakow with 2 million visitors a month.\n\nToday\n- The shop runs on AWS in Frankfurt. Product, price and stock data live in a Postgres database in the same VPC.\n- 400,000 product images sit in an S3 bucket. Egress costs are high, and pages send full-size images to phones.\n- On Black Friday, traffic grows 20 times and checkout crashes.\n- Bots abuse the sign-up form to collect first-order promo codes.\n- The product team wants an AI shopping assistant that answers from the catalog and the help pages. It uses OpenAI models today, but wants caching, cost control and a fallback model if OpenAI fails.\n\nYour task\nDesign the target architecture. Add the Cloudflare products you would propose and connect them to the existing assets. Write key settings in each node's notes. Use Design notes for phasing and trade-offs.",
+   "assets": [
+    {
+     "id": "a-shoppers",
+     "type": "visitors",
+     "label": "Shoppers",
+     "x": 40,
+     "y": 60
+    },
+    {
+     "id": "a-bots",
+     "type": "attacker",
+     "label": "Promo-code bots",
+     "x": 40,
+     "y": 300
+    },
+    {
+     "id": "a-shop",
+     "type": "cloud",
+     "label": "Shop on AWS Frankfurt",
+     "x": 1340,
+     "y": 60
+    },
+    {
+     "id": "a-db",
+     "type": "database",
+     "label": "Postgres (products, stock)",
+     "x": 1340,
+     "y": 190
+    },
+    {
+     "id": "a-s3",
+     "type": "cloud",
+     "label": "S3 image bucket",
+     "x": 1340,
+     "y": 320
+    },
+    {
+     "id": "a-llm",
+     "type": "saasapp",
+     "label": "OpenAI API",
+     "x": 1340,
+     "y": 450
+    }
+   ],
+   "solution": {
+    "notes": "Phase 1: proxy the shop, tune cache rules, and add Waiting Room on checkout before Black Friday; this has a hard deadline. Add Turnstile to sign-up at the same time.\nPhase 2: migrate images to R2 (Super Slurper) and serve them through Images; this removes S3 egress and resizes for phones.\nPhase 3: the assistant on Workers with AI Search over the catalog export and help pages, and AI Gateway in front of OpenAI with Workers AI as the fallback.",
+    "nodes": [
+     {
+      "id": "r-dns",
+      "type": "dns",
+      "x": 280,
+      "y": 60,
+      "why": "Proxied records put the shop behind Cloudflare, the on-ramp for caching, Waiting Room and Workers routes.",
+      "settings": "Proxied records for www and the API hostname.",
+      "expect": {
+       "feat": [
+        "Proxied records"
+       ]
+      },
+      "expectWhy": {
+       "Proxied records": "Only proxied (orange-cloud) records send traffic through Cloudflare; DNS-only records just answer lookups."
+      }
+     },
+     {
+      "id": "r-cache",
+      "type": "cache",
+      "x": 490,
+      "y": 60,
+      "why": "Caching static assets and anonymous catalog pages removes most of the Black Friday load before it reaches AWS.",
+      "settings": "Cache rules for /static/* and anonymous category pages (short edge TTL); bypass for cart, checkout and logged-in users; Tiered Cache on.",
+      "expect": {
+       "feat": [
+        "Cache rules"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Tiered Cache"
+       ]
+      },
+      "expectWhy": {
+       "Cache rules": "Cache static assets and anonymous catalog pages; bypass cart, checkout and logged-in users.",
+       "Tiered Cache": "Fewer requests reach AWS during the peak."
+      }
+     },
+     {
+      "id": "r-waitingroom",
+      "type": "waitingroom",
+      "x": 910,
+      "y": 60,
+      "why": "Checkout crashes at peak. Waiting Room queues users fairly when active sessions exceed what checkout can handle, instead of failing for everyone.",
+      "settings": "Path /checkout/*; total active users set from a load test; branded queue page."
+     },
+     {
+      "id": "r-images",
+      "type": "images",
+      "x": 700,
+      "y": 190,
+      "why": "Images resizes and converts to WebP or AVIF per device, so phones stop getting full-size files.",
+      "settings": "Variants for thumbnail, listing and zoom; format negotiation on."
+     },
+     {
+      "id": "r-r2",
+      "type": "r2",
+      "x": 1120,
+      "y": 320,
+      "why": "R2 has no egress fees, which removes the S3 cost problem. It also holds the catalog export that the assistant indexes.",
+      "settings": "Bucket for original images; bucket or prefix for catalog and help-page exports."
+     },
+     {
+      "id": "r-turnstile",
+      "type": "turnstile",
+      "x": 490,
+      "y": 300,
+      "why": "Turnstile stops automated sign-ups without a visual puzzle for real shoppers. The shop verifies each token on the server.",
+      "settings": "Managed widget on the sign-up form; server-side Siteverify before creating the account and issuing the code."
+     },
+     {
+      "id": "r-workers",
+      "type": "workers",
+      "x": 490,
+      "y": 450,
+      "why": "The assistant's API runs at the edge: it takes the question, retrieves context, and calls the model.",
+      "settings": "Route /api/assistant/*; streaming responses; bindings to AI Search and AI Gateway."
+     },
+     {
+      "id": "r-aisearch",
+      "type": "aisearch",
+      "x": 910,
+      "y": 320,
+      "why": "Managed RAG: it indexes the catalog and help pages from R2 and returns the passages the model needs, so answers come from Kwiat's own data.",
+      "settings": "Source: R2 export, refreshed nightly; metadata filters for category and language."
+     },
+     {
+      "id": "r-aigateway",
+      "type": "aigateway",
+      "x": 910,
+      "y": 450,
+      "why": "One control point for model calls: caching repeated questions, rate limits, cost tracking, and fallback when OpenAI fails.",
+      "settings": "Caching for identical prompts; rate limit per user; spend alerts; fallback chain OpenAI -> Workers AI."
+     },
+     {
+      "id": "r-workersai",
+      "type": "workersai",
+      "x": 1120,
+      "y": 580,
+      "level": "recommended",
+      "why": "An open model on Cloudflare GPUs is the fallback when OpenAI is down or over budget.",
+      "settings": "A mid-size instruct model as fallback; same prompt template."
+     },
+     {
+      "id": "r-hyperdrive",
+      "type": "hyperdrive",
+      "x": 910,
+      "y": 190,
+      "level": "recommended",
+      "why": "For live stock and price in answers, Hyperdrive gives the Worker fast pooled connections to the existing Postgres.",
+      "settings": "Read-only database user; query caching off for stock."
+     },
+     {
+      "id": "r-bots",
+      "type": "bots",
+      "x": 700,
+      "y": 300,
+      "level": "recommended",
+      "why": "Bot scores add a second signal on sign-up and protect the catalog from scraping.",
+      "settings": "Challenge low bot scores on /signup."
+     }
+    ],
+    "edges": [
+     {
+      "from": "a-shoppers",
+      "to": "r-dns",
+      "label": "HTTPS",
+      "why": "Shoppers reach the proxied shop hostname."
+     },
+     {
+      "from": "r-dns",
+      "to": "r-cache",
+      "why": "Proxied requests are served from cache where possible."
+     },
+     {
+      "from": "r-cache",
+      "to": "r-waitingroom",
+      "label": "/checkout",
+      "why": "Checkout requests pass the Waiting Room before reaching AWS."
+     },
+     {
+      "from": "r-waitingroom",
+      "to": "a-shop",
+      "label": "HTTPS",
+      "why": "Admitted users reach the shop origin."
+     },
+     {
+      "from": "r-cache",
+      "to": "r-images",
+      "label": "/images",
+      "why": "Image URLs are served and resized by Images."
+     },
+     {
+      "from": "r-images",
+      "to": "r-r2",
+      "why": "Images reads originals from R2."
+     },
+     {
+      "from": "a-s3",
+      "to": "r-r2",
+      "level": "recommended",
+      "label": "Super Slurper",
+      "why": "A one-time migration copies the 400,000 images from S3 into R2."
+     },
+     {
+      "from": "a-bots",
+      "to": "r-dns",
+      "level": "recommended",
+      "why": "Bots reach the sign-up page through the proxied hostname. The Turnstile widget on that page and Siteverify on the shop then stop them.",
+      "label": "HTTPS"
+     },
+     {
+      "from": "r-turnstile",
+      "to": "a-shop",
+      "label": "Siteverify",
+      "why": "The shop backend verifies each Turnstile token before creating an account."
+     },
+     {
+      "from": "r-dns",
+      "to": "r-workers",
+      "label": "/api/assistant",
+      "why": "A Workers route serves the assistant on the shop's own hostname."
+     },
+     {
+      "from": "r-workers",
+      "to": "r-aisearch",
+      "why": "The Worker retrieves relevant catalog and help passages."
+     },
+     {
+      "from": "r-aisearch",
+      "to": "r-r2",
+      "why": "AI Search indexes the catalog and help-page exports stored in R2."
+     },
+     {
+      "from": "r-workers",
+      "to": "r-aigateway",
+      "why": "All model calls go through AI Gateway."
+     },
+     {
+      "from": "r-aigateway",
+      "to": "a-llm",
+      "label": "primary",
+      "why": "OpenAI stays the primary model."
+     },
+     {
+      "from": "r-aigateway",
+      "to": "r-workersai",
+      "level": "recommended",
+      "label": "fallback",
+      "why": "AI Gateway falls back to Workers AI when OpenAI fails."
+     },
+     {
+      "from": "r-workers",
+      "to": "r-hyperdrive",
+      "level": "recommended",
+      "why": "Live stock lookups go through Hyperdrive."
+     },
+     {
+      "from": "r-hyperdrive",
+      "to": "a-db",
+      "level": "recommended",
+      "why": "Pooled connections to the existing Postgres."
+     }
+    ],
+    "avoid": [
+     {
+      "type": "magictransit",
+      "why": "Kwiat has no IP network of its own to protect; the shop runs in AWS. L7 products cover this case."
+     },
+     {
+      "type": "spectrum",
+      "why": "Everything here is HTTP. Spectrum is for TCP or UDP services that are not web traffic."
+     },
+     {
+      "type": "stream",
+      "why": "The case has product images, not video."
+     }
+    ]
+   }
+  },
+  {
+   "id": "case-01",
+   "title": "Danubia Logistics",
+   "level": "Hard",
+   "areas": [
+    "Application services",
+    "Cloudflare One",
+    "Network services",
+    "Compliance"
+   ],
+   "brief": "Danubia Logistics is a freight company. Its headquarters and only data center are in Vienna. It has 1,200 employees; about 40% work remotely.\n\nToday\n- Customers track shipments in a web portal. Partners and the mobile app use a public REST API. Both run in the Vienna data center.\n- The login page gets credential stuffing, and bots scrape tracking data. An L7 DDoS took the portal down for 3 hours last month.\n- The company owns a /23 public IP range. UDP floods of up to 80 Gbps hit the mail and VoIP servers; the uplink is 10 Gbps.\n- Remote staff reach the ERP web app through an overloaded VPN appliance. IT admins use SSH to Linux servers.\n- Contractors from a partner firm need the ERP app only, from laptops Danubia does not manage.\n- Entra ID is the identity provider. The SOC uses Microsoft Sentinel.\n- Legal requires that customer traffic is decrypted, and its logs stored, only in the EU.\n\nYour task\nDesign the target architecture. Add the Cloudflare products you would propose and connect them to the existing assets. Write key settings in each node's notes (SSL mode, policies, on-ramp type). Use Design notes for phasing and trade-offs.",
+   "assets": [
+    {
+     "id": "a-visitors",
+     "type": "visitors",
+     "label": "Customers (web portal)",
+     "x": 40,
+     "y": 40
+    },
+    {
+     "id": "a-partners",
+     "type": "partners",
+     "label": "Partners and mobile app",
+     "x": 40,
+     "y": 140
+    },
+    {
+     "id": "a-bots",
+     "type": "attacker",
+     "label": "Botnets and DDoS",
+     "x": 40,
+     "y": 280
+    },
+    {
+     "id": "a-remote",
+     "type": "users-remote",
+     "label": "Remote employees",
+     "x": 40,
+     "y": 470
+    },
+    {
+     "id": "a-office",
+     "type": "users-office",
+     "label": "Vienna office users",
+     "x": 40,
+     "y": 570
+    },
+    {
+     "id": "a-contractors",
+     "type": "contractors",
+     "label": "Partner contractors",
+     "x": 40,
+     "y": 670
+    },
+    {
+     "id": "a-portal",
+     "type": "origin",
+     "label": "Tracking portal + API",
+     "x": 1340,
+     "y": 60,
+     "notes": "Vienna DC"
+    },
+    {
+     "id": "a-erp",
+     "type": "origin",
+     "label": "ERP web app",
+     "x": 1340,
+     "y": 560,
+     "notes": "Vienna DC"
+    },
+    {
+     "id": "a-ssh",
+     "type": "datacenter",
+     "label": "Linux servers (SSH)",
+     "x": 1340,
+     "y": 660,
+     "notes": "Vienna DC"
+    },
+    {
+     "id": "a-mail",
+     "type": "email",
+     "label": "Mail + VoIP servers",
+     "x": 1340,
+     "y": 330,
+     "notes": "Vienna DC, in the /23"
+    },
+    {
+     "id": "a-entra",
+     "type": "idp",
+     "label": "Entra ID",
+     "x": 1340,
+     "y": 780
+    },
+    {
+     "id": "a-sentinel",
+     "type": "siem",
+     "label": "Microsoft Sentinel",
+     "x": 1340,
+     "y": 900
+    }
+   ],
+   "solution": {
+    "notes": "Phase 1 (weeks 1-4): onboard DNS (full setup) and proxy the portal and API. Turn on WAF managed rules in log mode for 2 weeks, then block. Add Bot Management and API Shield. This fixes the L7 outage and the bot problems fastest.\nPhase 2: Magic Transit for the /23, always-on, because floods are 8 times bigger than the 10 Gbps uplink. Only an upstream network can absorb them.\nPhase 3: Access + Tunnel for the ERP app and SSH; contractors get clientless browser access. Then roll out the One Client with Gateway and retire the VPN.\nAcross all phases: Data Localization Suite (Regional Services EU, Customer Metadata Boundary EU) and Logpush to an EU Sentinel workspace.\nClose the back door: lock the portal origin to Cloudflare IP ranges, so nobody can bypass the proxy by hitting its IP directly.",
+    "nodes": [
+     {
+      "id": "r-dns",
+      "type": "dns",
+      "x": 280,
+      "y": 60,
+      "why": "Proxied (orange-cloud) records send portal and API traffic to Cloudflare's edge first. Nothing else in the L7 stack works without this on-ramp.",
+      "settings": "Full setup (NS change) or CNAME setup; proxied records for portal and API hostnames; DNSSEC on after migration.",
+      "expect": {
+       "feat": [
+        "Proxied records"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "DNSSEC"
+       ]
+      },
+      "expectWhy": {
+       "Proxied records": "Only proxied (orange-cloud) records send traffic through Cloudflare; DNS-only records just answer lookups.",
+       "DNSSEC": "Turn it on after the migration to protect the zone from spoofed answers."
+      }
+     },
+     {
+      "id": "r-ddos",
+      "type": "ddos",
+      "x": 490,
+      "y": 60,
+      "why": "The 3-hour outage was an L7 DDoS. The HTTP DDoS managed ruleset mitigates it automatically and without volume-based charges.",
+      "settings": "HTTP DDoS managed ruleset at default sensitivity; adjust only after reviewing events."
+     },
+     {
+      "id": "r-waf",
+      "type": "waf",
+      "x": 700,
+      "y": 60,
+      "why": "Managed rules block common exploits against the portal and API. Leaked credentials detection flags logins with known stolen passwords, which is the core of credential stuffing.",
+      "settings": "Cloudflare Managed Ruleset + OWASP Core Ruleset, log mode for 2 weeks, then block; leaked credentials detection on the login endpoint.",
+      "expect": {
+       "feat": [
+        "Cloudflare Managed Ruleset",
+        "Leaked credentials detection"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "OWASP Core Ruleset",
+        "Rate limiting rules",
+        "Custom rules"
+       ]
+      },
+      "expectWhy": {
+       "Cloudflare Managed Ruleset": "Blocks common exploits against the portal and API.",
+       "Leaked credentials detection": "Flags logins with known stolen passwords, the core of credential stuffing.",
+       "Rate limiting rules": "Caps /login attempts per IP or session.",
+       "Custom rules": "Where bot-score rules live."
+      }
+     },
+     {
+      "id": "r-bots",
+      "type": "bots",
+      "x": 700,
+      "y": 170,
+      "why": "Credential stuffing and scraping come from automated clients. Bot scores let you challenge them on /login and the tracking pages without hurting real customers. You act on bot scores through WAF custom rules, so Bot Management attaches to the WAF rather than sitting after it.",
+      "settings": "Custom rule: bot score < 30 and not verified bot on /login or /track/* -> Managed Challenge.",
+      "expect": {
+       "tier": "Bot Management (Enterprise)"
+      },
+      "expectWhy": {
+       "tier": "Scraping and credential stuffing by distributed bots need per-request bot scores in custom rules and detailed analytics. Bot Fight Mode and Super Bot Fight Mode cannot be tuned per path.",
+       "Custom rules on bot score": "Challenge low scores on /login and /track/*."
+      },
+      "expectOpt": {
+       "feat": [
+        "Custom rules on bot score",
+        "JavaScript detections"
+       ]
+      }
+     },
+     {
+      "id": "r-apishield",
+      "type": "apishield",
+      "x": 910,
+      "y": 170,
+      "why": "The public API serves partners and the mobile app. API Shield discovers endpoints, validates requests against the schema, and can require mTLS for partners or JWT validation for the app. It runs inside the same security pipeline as the WAF, between rate limiting and WAF managed rules.",
+      "settings": "Upload OpenAPI schema; schema validation; mTLS for partner clients; JWT validation for the mobile app.",
+      "expect": {
+       "feat": [
+        "Schema validation"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "mTLS",
+        "JWT validation",
+        "Endpoint discovery"
+       ]
+      },
+      "expectWhy": {
+       "Schema validation": "Rejects API requests that do not match the OpenAPI schema.",
+       "mTLS": "Client certificates for partner systems.",
+       "JWT validation": "Checks the mobile app's tokens at the edge."
+      }
+     },
+     {
+      "id": "r-mt",
+      "type": "magictransit",
+      "x": 700,
+      "y": 330,
+      "why": "UDP floods of 80 Gbps are 8 times the 10 Gbps uplink, so any defense in Vienna is too late. Magic Transit announces the /23 over BGP and absorbs the attack at the edge, for every port and protocol.",
+      "settings": "Always-on (attacks recur); BGP announcement of the /23; GRE or IPsec tunnels to the DC with MSS clamping; return traffic direct (DSR).",
+      "expect": {
+       "mode": "Always-on"
+      },
+      "expectWhy": {
+       "mode": "The floods recur and exceed the uplink 8 times. With on-demand, traffic reaches Vienna until the prefixes are announced, and the 10 Gbps link fills in seconds."
+      }
+     },
+     {
+      "id": "r-netfw",
+      "type": "netfw",
+      "x": 1120,
+      "y": 250,
+      "level": "recommended",
+      "why": "With Magic Transit, firewall rules can drop everything except SMTP, SIP and RTP before it reaches the tunnels.",
+      "settings": "Allow only the ports mail and VoIP need; block the rest at the edge."
+     },
+     {
+      "id": "r-oneclient",
+      "type": "oneclient",
+      "x": 280,
+      "y": 470,
+      "why": "Replaces the VPN client. It sends device traffic to Cloudflare and reports device posture for policies.",
+      "settings": "Deploy via Intune or another MDM; Gateway with WARP (traffic and DNS) mode; posture checks for disk encryption and OS version."
+     },
+     {
+      "id": "r-gateway",
+      "type": "gateway",
+      "x": 490,
+      "y": 400,
+      "why": "Protects remote users on the Internet: DNS and HTTP filtering, TLS inspection, and network policies for any private apps that still need the client.",
+      "settings": "Block security categories; TLS inspection with exceptions; office location for Vienna DNS filtering.",
+      "expect": {
+       "feat": [
+        "DNS policies",
+        "HTTP policies"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "TLS inspection",
+        "Network policies"
+       ]
+      },
+      "expectWhy": {
+       "DNS policies": "Blocks malicious and unwanted domains for remote users and the office.",
+       "HTTP policies": "Filters web traffic from the One Client.",
+       "TLS inspection": "Needed for HTTP policies to see inside HTTPS; plan exceptions."
+      }
+     },
+     {
+      "id": "r-access",
+      "type": "access",
+      "x": 490,
+      "y": 600,
+      "why": "Identity-based access to the ERP app and SSH, per app instead of the whole network. Contractors get browser access with no client and no network reach.",
+      "settings": "ERP app: Entra groups for staff; separate policy for contractors (partner IdP or one-time PIN, ERP only, short sessions). SSH: admins group, short-lived certificates.",
+      "expect": {
+       "feat": [
+        "SSO with your IdP",
+        "One-time PIN"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Device posture checks",
+        "Short-lived SSH certificates"
+       ]
+      },
+      "expectWhy": {
+       "SSO with your IdP": "Staff sign in with Entra ID.",
+       "One-time PIN": "Contractors have no Entra accounts; a one-time PIN to their work email (or their own IdP) is the simple way in.",
+       "Short-lived SSH certificates": "Replaces long-lived SSH keys for admins."
+      }
+     },
+     {
+      "id": "r-tunnel",
+      "type": "tunnel",
+      "x": 910,
+      "y": 600,
+      "why": "cloudflared in the DC makes outbound-only connections, so the ERP app and SSH servers need no inbound ports and the VPN appliance can be retired.",
+      "settings": "2 cloudflared replicas in the DC; public hostname for ERP behind Access; SSH via Access for Infrastructure.",
+      "expect": {
+       "feat": [
+        "Public hostnames"
+       ]
+      },
+      "expectOpt": {
+       "feat": [
+        "Multiple replicas",
+        "Private network routes"
+       ]
+      },
+      "expectWhy": {
+       "Public hostnames": "The ERP app is published as a hostname behind Access.",
+       "Multiple replicas": "2 cloudflared instances, so one failure does not cut access."
+      }
+     },
+     {
+      "id": "r-rbi",
+      "type": "rbi",
+      "x": 280,
+      "y": 760,
+      "level": "recommended",
+      "why": "Isolating the ERP session for contractors adds data controls (no download, no copy) on devices you do not manage.",
+      "settings": "Isolate the ERP app for the contractor policy; disable download, upload and clipboard."
+     },
+     {
+      "id": "r-dls",
+      "type": "dls",
+      "x": 700,
+      "y": 900,
+      "why": "Legal requires EU-only decryption and log storage. Regional Services keeps TLS termination in EU data centers; Customer Metadata Boundary keeps logs and analytics in the EU.",
+      "settings": "Regional Services: EU. Customer Metadata Boundary: EU. Check which products each feature covers.",
+      "expect": {
+       "feat": [
+        "Regional Services",
+        "Customer Metadata Boundary"
+       ]
+      },
+      "expectWhy": {
+       "Regional Services": "TLS is terminated and traffic inspected only in EU data centers.",
+       "Customer Metadata Boundary": "Logs and analytics stay in the EU."
+      }
+     },
+     {
+      "id": "r-logpush",
+      "type": "logpush",
+      "x": 910,
+      "y": 900,
+      "why": "The SOC works in Sentinel, so HTTP, firewall, Access and Gateway logs must flow there.",
+      "settings": "Logpush datasets: HTTP requests, firewall events, Access requests, Gateway logs; Sentinel workspace in an EU region."
+     }
+    ],
+    "edges": [
+     {
+      "from": "a-visitors",
+      "to": "r-dns",
+      "label": "HTTPS",
+      "why": "Customers reach the portal hostname, which now resolves to Cloudflare."
+     },
+     {
+      "from": "a-partners",
+      "to": "r-dns",
+      "label": "HTTPS",
+      "why": "The API hostname is proxied too, so partner and app traffic gets the same protection."
+     },
+     {
+      "from": "r-dns",
+      "to": "r-ddos",
+      "why": "Proxied traffic passes DDoS mitigation first."
+     },
+     {
+      "from": "r-ddos",
+      "to": "r-waf",
+      "why": "Then WAF rules inspect each request."
+     },
+     {
+      "from": "r-waf",
+      "to": "a-portal",
+      "label": "HTTPS, Full (strict)",
+      "why": "Requests that pass the security pipeline reach the origin over TLS with a valid certificate. Lock the origin to Cloudflare IPs."
+     },
+     {
+      "from": "r-bots",
+      "to": "r-waf",
+      "kind": "feature",
+      "why": "Bot scores feed WAF custom rules (challenge low scores on /login and /track/*)."
+     },
+     {
+      "from": "r-apishield",
+      "to": "r-waf",
+      "kind": "feature",
+      "why": "API Shield runs in the same security pipeline, on the API hostname."
+     },
+     {
+      "from": "a-bots",
+      "to": "r-dns",
+      "level": "recommended",
+      "why": "L7 floods and bots resolve the proxied hostnames like everyone else, so they hit the edge stack, not the DC.",
+      "label": "HTTPS"
+     },
+     {
+      "from": "a-bots",
+      "to": "r-mt",
+      "label": "UDP floods",
+      "why": "Volumetric floods against the /23 land on Cloudflare's network, not on the 10 Gbps uplink."
+     },
+     {
+      "from": "r-mt",
+      "to": "a-mail",
+      "label": "GRE / IPsec",
+      "kind": "tunnel",
+      "why": "Only clean traffic goes down the tunnels to the DC."
+     },
+     {
+      "from": "r-mt",
+      "to": "r-netfw",
+      "level": "recommended",
+      "why": "Network firewall rules apply to Magic Transit traffic at the edge."
+     },
+     {
+      "from": "a-remote",
+      "to": "r-oneclient",
+      "why": "Remote laptops run the One Client instead of the VPN client."
+     },
+     {
+      "from": "r-oneclient",
+      "to": "r-gateway",
+      "why": "Client traffic is filtered by Gateway policies."
+     },
+     {
+      "from": "a-office",
+      "to": "r-gateway",
+      "level": "recommended",
+      "label": "DNS",
+      "why": "The Vienna office can use Gateway DNS filtering as a location, even without the client."
+     },
+     {
+      "from": "a-remote",
+      "to": "r-access",
+      "label": "HTTPS",
+      "why": "Staff open the ERP app in a browser; Access checks identity and device."
+     },
+     {
+      "from": "a-office",
+      "to": "r-access",
+      "label": "HTTPS",
+      "why": "Office users use the same Access app, so there is one policy for everyone."
+     },
+     {
+      "from": "a-contractors",
+      "to": "r-access",
+      "label": "browser only",
+      "why": "Clientless access to the ERP app only, from unmanaged laptops."
+     },
+     {
+      "from": "r-access",
+      "to": "a-entra",
+      "label": "SAML / OIDC",
+      "kind": "identity",
+      "why": "Access uses Entra ID for single sign-on and group-based policies."
+     },
+     {
+      "from": "r-access",
+      "to": "r-tunnel",
+      "why": "Access apps publish the Tunnel's hostnames and private targets."
+     },
+     {
+      "from": "r-tunnel",
+      "to": "a-erp",
+      "kind": "tunnel",
+      "label": "cloudflared",
+      "why": "Outbound-only connector to the ERP app; no inbound ports."
+     },
+     {
+      "from": "r-tunnel",
+      "to": "a-ssh",
+      "kind": "tunnel",
+      "label": "SSH",
+      "why": "Admins reach SSH through Access for Infrastructure, with short-lived certificates instead of the VPN."
+     },
+     {
+      "from": "r-logpush",
+      "to": "a-sentinel",
+      "kind": "logs",
+      "label": "Logpush",
+      "why": "Security logs go to the SOC's SIEM."
+     }
+    ],
+    "avoid": [
+     {
+      "type": "spectrum",
+      "why": "Magic Transit already protects every port in the /23, including mail and VoIP. Spectrum would be a second, overlapping on-ramp for the same servers."
+     },
+     {
+      "type": "wan",
+      "why": "Danubia has one site and no branches to connect. Cloudflare WAN solves site-to-site networking, which this case does not need."
+     },
+     {
+      "type": "cf-saas",
+      "why": "Cloudflare for SaaS is for vendors whose customers bring their own domains. Danubia serves its own hostnames."
+     }
+    ]
+   }
+  }
+ ],
+ "levels": {
+  "Easy": "1 product area, 3-5 products, one obvious path",
+  "Medium": "2 areas, 8-12 products, some design choices",
+  "Hard": "3 or more areas, 12+ products, compliance or phasing",
+  "Expert": "Conflicting requirements, trade-offs and products to rule out; you may need to add customer blocks yourself"
+ },
+ "neutral": {
+  "types": [
+   "analytics",
+   "leakedcreds",
+   "logexplorer",
+   "ratelimit",
+   "rules",
+   "ssl",
+   "terraform"
+  ],
+  "why": "A zone-wide setting or tool, not a step in the traffic path. It is never scored as wrong; put its settings in notes or on link labels.",
+  "notes": {
+   "ratelimit": "Rate limiting is a WAF feature now: delete this block and tick Rate limiting rules in the WAF block.",
+   "leakedcreds": "Leaked credentials detection is a WAF feature now: delete this block and tick it in the WAF block.",
+   "ssl": "Not required in this case, but correct: the edge terminates TLS right after DNS, before any inspection. Check treats it as part of the path, so links through it count as direct."
+  }
+ }
+}
